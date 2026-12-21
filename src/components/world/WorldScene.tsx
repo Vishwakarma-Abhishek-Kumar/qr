@@ -84,19 +84,186 @@ function Atmosphere({ exploring }: { exploring: React.RefObject<boolean> }) {
   )
 }
 
-function Space() {
-  const stars = useMemo(() => {
+/* ───────────────────────── space ───────────────────────── */
+
+const skyVert = /* glsl */ `
+  varying vec3 vDir;
+  void main(){ vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+`
+// Stylised nebula sky: value-noise fbm, quantised into soft colour steps so it sits with the low-poly planet.
+const skyFrag = /* glsl */ `
+  varying vec3 vDir;
+  uniform float uTime; uniform float uDim; uniform vec2 uRes;
+  float hash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  float noise(vec3 x){
+    vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+               mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+  }
+  float fbm(vec3 p){ float s = 0.0, a = 0.5; for (int i = 0; i < OCT; i++){ s += a * noise(p); p = p * 2.03 + vec3(1.7, 9.2, 3.1); a *= 0.5; } return s; }
+  float steps(float v){ float q = v * 5.0; return (floor(q) + smoothstep(0.3, 0.7, fract(q))) / 5.0; }
+  void main(){
+    vec3 d = normalize(vDir);
+    vec3 drift = vec3(uTime * 0.006, 0.0, uTime * 0.004);
+    vec3 col = mix(vec3(0.055, 0.115, 0.25), vec3(0.025, 0.05, 0.13), smoothstep(-0.4, 0.9, d.y));
+    float teal = steps(smoothstep(0.42, 0.78, fbm(d * 2.1 + drift)));
+    float violet = steps(smoothstep(0.44, 0.8, fbm(d * 1.7 + vec3(5.3, 1.1, 7.9) - drift)));
+    col += vec3(0.16, 0.56, 0.6) * 0.42 * teal;
+    col += vec3(0.46, 0.3, 0.86) * 0.4 * violet * (1.0 - 0.5 * teal);
+    // milky way: a tilted band of dust with darker lanes
+    float band = exp(-pow(dot(d, normalize(vec3(0.45, 1.0, 0.3))) / 0.2, 2.0));
+    float dust = fbm(d * 5.0 + drift * 2.0);
+    float lane = smoothstep(0.45, 0.62, fbm(d * 8.0 + vec3(3.0)));
+    col += vec3(0.62, 0.66, 0.95) * 0.26 * steps(band * (0.35 + 0.8 * dust) * (1.0 - 0.55 * lane));
+    // keep the sky quiet behind the title
+    vec2 uv = gl_FragCoord.xy / uRes;
+    float e = length((uv - vec2(0.5, 0.66)) * vec2(1.0, 1.7));
+    col *= 1.0 - 0.5 * uDim * (1.0 - smoothstep(0.12, 0.5, e));
+    gl_FragColor = vec4(col, 1.0);
+  }
+`
+
+const starVert = /* glsl */ `
+  attribute float aSize; attribute float aPhase; attribute vec3 aColor;
+  uniform float uTime; uniform float uPx;
+  varying vec3 vColor; varying float vAlpha;
+  void main(){
+    float tw = 0.65 + 0.35 * sin(uTime * (0.7 + fract(aPhase * 7.13) * 2.2) + aPhase * 6.2832);
+    vColor = aColor; vAlpha = tw;
+    gl_PointSize = aSize * uPx * (0.85 + 0.15 * tw);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`
+const starFrag = /* glsl */ `
+  varying vec3 vColor; varying float vAlpha;
+  void main(){
+    float d = length(gl_PointCoord - 0.5);
+    float a = smoothstep(0.5, 0.0, d); a = a * a + 0.6 * smoothstep(0.18, 0.0, d);
+    gl_FragColor = vec4(vColor, a * vAlpha);
+  }
+`
+
+const streakFrag = /* glsl */ `
+  varying vec2 vUv; uniform float uAlpha;
+  void main(){ float w = 1.0 - abs(vUv.y - 0.5) * 2.0; gl_FragColor = vec4(vec3(0.85, 0.97, 1.0), pow(vUv.x, 2.2) * w * w * uAlpha); }
+`
+const streakVert = /* glsl */ `
+  varying vec2 vUv;
+  void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+`
+
+/** Nebula dome that travels with the camera, so it always reads as infinitely far. */
+function SkyDome({ exploring, mobile }: { exploring: React.RefObject<boolean>; mobile: boolean }) {
+  const mesh = useRef<THREE.Mesh>(null)
+  const res = useMemo(() => new THREE.Vector2(1, 1), [])
+  const uniforms = useMemo(() => ({ uTime: { value: 0 }, uDim: { value: 1 }, uRes: { value: res } }), [res])
+  useFrame(({ camera, gl, clock }, dt) => {
+    mesh.current?.position.copy(camera.position)
+    uniforms.uTime.value = clock.elapsedTime
+    uniforms.uDim.value = THREE.MathUtils.damp(uniforms.uDim.value, exploring.current ? 0 : 1, 2, dt)
+    gl.getDrawingBufferSize(res)
+  })
+  return (
+    <mesh ref={mesh} renderOrder={-10} frustumCulled={false}>
+      <sphereGeometry args={[500, 32, 16]} />
+      <shaderMaterial vertexShader={skyVert} fragmentShader={skyFrag} uniforms={uniforms} defines={{ OCT: mobile ? 3 : 5 }} side={THREE.BackSide} depthWrite={false} depthTest={false} />
+    </mesh>
+  )
+}
+
+/** Three tiers of tinted, twinkling stars. */
+function Stars({ mobile }: { mobile: boolean }) {
+  const geo = useMemo(() => {
     const r = rng(99)
-    const n = 2500
+    const n = mobile ? 1800 : 3000
     const p = new Float32Array(n * 3)
+    const size = new Float32Array(n)
+    const phase = new Float32Array(n)
+    const col = new Float32Array(n * 3)
+    const tints = [new THREE.Color('#ffffff'), new THREE.Color('#bfefff'), new THREE.Color('#ffe2c4'), new THREE.Color('#d9ccff')]
     for (let i = 0; i < n; i++) {
       const d = randomDir(r).multiplyScalar(300 + r() * 100)
       p.set([d.x, d.y, d.z], i * 3)
+      const k = r()
+      size[i] = k < 0.82 ? 2 + r() * 1.5 : k < 0.97 ? 3.5 + r() * 2 : 7 + r() * 4
+      phase[i] = r()
+      const c = tints[Math.floor(r() * tints.length)]
+      const b = k < 0.82 ? 0.55 + r() * 0.3 : 1
+      col.set([c.r * b, c.g * b, c.b * b], i * 3)
     }
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.BufferAttribute(p, 3))
+    g.setAttribute('aSize', new THREE.BufferAttribute(size, 1))
+    g.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1))
+    g.setAttribute('aColor', new THREE.BufferAttribute(col, 3))
     return g
-  }, [])
+  }, [mobile])
+  const uniforms = useMemo(() => ({ uTime: { value: 0 }, uPx: { value: 1 } }), [])
+  useFrame(({ clock, gl }) => {
+    uniforms.uTime.value = clock.elapsedTime
+    uniforms.uPx.value = gl.getPixelRatio()
+  })
+  return (
+    <points geometry={geo} frustumCulled={false}>
+      <shaderMaterial vertexShader={starVert} fragmentShader={starFrag} uniforms={uniforms} transparent depthWrite={false} blending={THREE.AdditiveBlending} />
+    </points>
+  )
+}
+
+/** Every 8–15 s a meteor streaks across the open sky, away from the title. */
+function ShootingStar() {
+  const mesh = useRef<THREE.Mesh>(null)
+  const uniforms = useMemo(() => ({ uAlpha: { value: 0 } }), [])
+  const geo = useMemo(() => new THREE.PlaneGeometry(1, 1).translate(-0.5, 0, 0), [])
+  const st = useMemo(() => ({ next: 3 + Math.random() * 4, t: -1, a: new THREE.Vector3(), b: new THREE.Vector3(), x: new THREE.Vector3(), y: new THREE.Vector3(), z: new THREE.Vector3(), head: new THREE.Vector3(), m: new THREE.Matrix4() }), [])
+  const DUR = 0.9
+  useFrame(({ camera, clock }) => {
+    const m = mesh.current
+    if (!m) return
+    const now = clock.elapsedTime
+    if (st.t < 0 && now > st.next) {
+      // pick a start in the upper sky, left or right of the title, and a short downward slant
+      const side = Math.random() < 0.5 ? -1 : 1
+      const sx = side * (0.4 + Math.random() * 0.5)
+      const sy = 0.35 + Math.random() * 0.5
+      const toward = -side * (0.25 + Math.random() * 0.25)
+      const ray = (x: number, y: number, out: THREE.Vector3) => out.set(x, y, 0.5).unproject(camera).sub(camera.position).normalize().multiplyScalar(300).add(camera.position)
+      ray(sx, sy, st.a)
+      ray(sx + toward, sy - 0.25 - Math.random() * 0.15, st.b)
+      st.t = now
+    }
+    if (st.t < 0) {
+      m.visible = false
+      return
+    }
+    const k = (now - st.t) / DUR
+    if (k >= 1) {
+      st.t = -1
+      st.next = now + 8 + Math.random() * 7
+      m.visible = false
+      return
+    }
+    m.visible = true
+    const e = 1 - Math.pow(1 - k, 2)
+    st.head.lerpVectors(st.a, st.b, e)
+    st.x.subVectors(st.b, st.a).normalize()
+    st.z.subVectors(camera.position, st.head).normalize()
+    st.y.crossVectors(st.z, st.x).normalize()
+    st.z.crossVectors(st.x, st.y)
+    st.m.makeBasis(st.x, st.y, st.z)
+    m.quaternion.setFromRotationMatrix(st.m)
+    m.position.copy(st.head)
+    m.scale.set(60 * Math.min(1, k * 4), 0.9, 1)
+    uniforms.uAlpha.value = Math.sin(Math.PI * Math.min(1, k * 1.2))
+  })
+  return (
+    <mesh ref={mesh} geometry={geo} visible={false} frustumCulled={false}>
+      <shaderMaterial vertexShader={streakVert} fragmentShader={streakFrag} uniforms={uniforms} transparent depthWrite={false} blending={THREE.AdditiveBlending} side={THREE.DoubleSide} />
+    </mesh>
+  )
+}
+
+function Space({ exploring, mobile }: { exploring: React.RefObject<boolean>; mobile: boolean }) {
   const giant = useRef<THREE.Group>(null)
   const giantGeo = useMemo(() => {
     const g = new THREE.SphereGeometry(22, 40, 40)
@@ -115,16 +282,29 @@ function Space() {
     g.setAttribute('color', new THREE.BufferAttribute(col, 3))
     return g
   }, [])
-  useFrame((_, dt) => {
-    if (giant.current) giant.current.rotation.y += dt * 0.02
+  const spot = useMemo(() => ({ v: new THREE.Vector3(), placed: false }), [])
+  useFrame(({ camera, size }, dt) => {
+    const g = giant.current
+    if (!g) return
+    g.children[0].rotation.y += dt * 0.02
+    // on the title screen, park the gas giant in the open sky beside the heading; leave it where it is while driving
+    if (exploring.current) return
+    // portrait screens have no open side sky, so it only shows on wide ones
+    const portrait = size.width / size.height < 0.85
+    g.visible = !portrait
+    if (portrait) return
+    spot.v.set(-0.76, 0.02, 0.5).unproject(camera).sub(camera.position).normalize().multiplyScalar(340).add(camera.position)
+    if (!spot.placed) g.position.copy(spot.v)
+    else g.position.lerp(spot.v, 1 - Math.exp(-3 * dt))
+    spot.placed = true
   })
   return (
     <>
-      <points geometry={stars}>
-        <pointsMaterial size={1.4} sizeAttenuation={false} color="#ffffff" transparent opacity={0.7} depthWrite={false} />
-      </points>
+      <SkyDome exploring={exploring} mobile={mobile} />
+      <Stars mobile={mobile} />
+      <ShootingStar />
       {/* a ringed gas giant far out in space */}
-      <group ref={giant} position={[-200, 140, -260]}>
+      <group ref={giant} position={[-200, 140, -260]} scale={0.72}>
         <mesh geometry={giantGeo}>
           <meshBasicMaterial vertexColors fog={false} />
         </mesh>
@@ -726,7 +906,7 @@ export default function WorldScene({ projects, input, exploring, active, mobile,
         scene.fog = new THREE.Fog('#0b1a3a', 70, 420)
       }}
     >
-      <Space />
+      <Space exploring={exploring} mobile={mobile} />
       <Planet height={ground} paths={paths} input={input} />
       <Water input={input} />
       <Plazas landmarks={landmarks} />
