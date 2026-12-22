@@ -54,3 +54,9 @@ serves at `qr.abh-is-hek.workers.dev` on your Cloudflare account.
 - **No WebGL:** a flat star chart with the same tappable stars.
 - **Everyone:** the Star Catalogue below the sky lists every project, with search, category filters and featured picks.
 - three.js loads only for the sky, never in the main bundle; the sky stops rendering when it is off screen.
+
+## Licence
+
+Copyright © 2026 Abhishek Kumar. All rights reserved. You are welcome to read
+the code, but not to copy, reuse or republish it without written permission.
+See [LICENSE](LICENSE).
