@@ -103,13 +103,13 @@ export const projects: Project[] = [
   {
     id: 'pizza',
     name: 'Pizza',
-    tagline: 'Forno Felice — good times, great pizza.',
+    tagline: 'Load it up. No extra charge.',
     description:
-      'A warm, appetite-first website for a pizzeria. Bold food storytelling, a menu that is a pleasure to browse and motion that feels as inviting as the oven.',
+      'A 3D pizza builder for Ellenboro Kwik Mart. Pick a crust, pile on up to ten toppings and watch the pizza and its calories change as you go, then call ahead to pick it up hot.',
     category: 'Brand Site',
     thumbnail: 'slices',
-    liveUrl: 'https://pizza.abh-is-hek.workers.dev/',
-    technologies: ['React', 'TypeScript', 'Framer Motion'],
+    liveUrl: 'https://menu.abh-is-hek.workers.dev/',
+    technologies: ['React', 'Three.js', 'Framer Motion'],
     featured: false,
     year: 2026,
     status: 'Live',

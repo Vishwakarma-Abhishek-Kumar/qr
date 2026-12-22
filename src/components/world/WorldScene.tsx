@@ -157,9 +157,9 @@ function SkyDome({ exploring, mobile }: { exploring: React.RefObject<boolean>; m
   const mesh = useRef<THREE.Mesh>(null)
   const res = useMemo(() => new THREE.Vector2(1, 1), [])
   const uniforms = useMemo(() => ({ uTime: { value: 0 }, uDim: { value: 1 }, uRes: { value: res } }), [res])
-  useFrame(({ camera, gl, clock }, dt) => {
+  useFrame(({ camera, gl }, dt) => {
     mesh.current?.position.copy(camera.position)
-    uniforms.uTime.value = clock.elapsedTime
+    uniforms.uTime.value += dt
     uniforms.uDim.value = THREE.MathUtils.damp(uniforms.uDim.value, exploring.current ? 0 : 1, 2, dt)
     gl.getDrawingBufferSize(res)
   })
@@ -215,12 +215,12 @@ function ShootingStar() {
   const mesh = useRef<THREE.Mesh>(null)
   const uniforms = useMemo(() => ({ uAlpha: { value: 0 } }), [])
   const geo = useMemo(() => new THREE.PlaneGeometry(1, 1).translate(-0.5, 0, 0), [])
-  const st = useMemo(() => ({ next: 3 + Math.random() * 4, t: -1, a: new THREE.Vector3(), b: new THREE.Vector3(), x: new THREE.Vector3(), y: new THREE.Vector3(), z: new THREE.Vector3(), head: new THREE.Vector3(), m: new THREE.Matrix4() }), [])
+  const st = useMemo(() => ({ time: 0, next: 3 + Math.random() * 4, t: -1, a: new THREE.Vector3(), b: new THREE.Vector3(), x: new THREE.Vector3(), y: new THREE.Vector3(), z: new THREE.Vector3(), head: new THREE.Vector3(), m: new THREE.Matrix4() }), [])
   const DUR = 0.9
-  useFrame(({ camera, clock }) => {
+  useFrame(({ camera }, dt) => {
     const m = mesh.current
     if (!m) return
-    const now = clock.elapsedTime
+    const now = (st.time += dt) // survives a paused frameloop, unlike clock.elapsedTime
     if (st.t < 0 && now > st.next) {
       // pick a start in the upper sky, left or right of the title, and a short downward slant
       const side = Math.random() < 0.5 ? -1 : 1
@@ -522,6 +522,7 @@ function Sim({
       camUp: new THREE.Vector3(0, 1, 0),
       look: new THREE.Vector3(),
       shake: 0,
+      time: 0,
       exploredAt: -1,
       ready: false,
       trailI: 0,
@@ -533,9 +534,11 @@ function Sim({
 
   const tmp = useMemo(() => ({ a: new THREE.Vector3(), b: new THREE.Vector3(), c: new THREE.Vector3(), o: new THREE.Object3D(), q: new THREE.Quaternion() }), [])
 
-  useFrame(({ clock }, rawDt) => {
+  useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 1 / 30)
-    const t = clock.elapsedTime
+    // Own time, not clock.elapsedTime: R3F resets that to 0 whenever the frameloop pauses and resumes,
+    // which would put exploredAt in the future and throw the camera out of the scene.
+    const t = (st.time += dt)
     const { up, fwd } = st
 
     /* ── input ── */
